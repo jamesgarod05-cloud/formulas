@@ -1,0 +1,875 @@
+name: Build BJD Formula Calculator APK (Android 4.2.2 - 17)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '7.6.4'
+
+      - name: Generate Formula Calculator Project (Android 4.2.2 / API 17+)
+        run: |
+          mkdir -p app/src/main/java/com/bjd/calc422
+          mkdir -p app/src/main/res/drawable
+
+          # === AUTO-ATTACH USER ICON OR GENERATE CLEAN CALCULATOR ICON ===
+          USER_ICON=""
+          for f in icon.png icon.jpg icon.jpeg icon.webp ICON.png ICON.jpg; do
+            if [ -f "$f" ]; then
+              USER_ICON="$f"
+              break
+            fi
+          done
+
+          if [ -n "$USER_ICON" ]; then
+            if command -v convert >/dev/null 2>&1; then
+              convert "$USER_ICON" -resize 192x192^ -gravity center -extent 192x192 app/src/main/res/drawable/app_icon.png
+            else
+              EXT="${USER_ICON##*.}"
+              EXT_LOW=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
+              if [ "$EXT_LOW" = "jpeg" ]; then EXT_LOW="jpg"; fi
+              cp "$USER_ICON" "app/src/main/res/drawable/app_icon.$EXT_LOW"
+            fi
+          else
+            python3 - << 'PYEOF'
+          import struct, zlib
+          W, H = 192, 192
+          rows = []
+          for y in range(H):
+              row = bytearray([0])
+              for x in range(W):
+                  # Dark slate body
+                  r, g, b = 18, 24, 34
+                  # Calculator frame
+                  if 26 <= x <= 166 and 16 <= y <= 176:
+                      r, g, b = 30, 41, 59
+                  # Green LCD display at top
+                  if 40 <= x <= 152 and 30 <= y <= 68:
+                      r, g, b = 46, 160, 67
+                  # 3x3 Keypad grid
+                  for gx in (40, 82, 124):
+                      for gy in (84, 114, 144):
+                          if gx <= x <= gx + 28 and gy <= y <= gy + 20:
+                              if gx == 124 and gy == 144:
+                                  r, g, b = 56, 139, 253
+                              else:
+                                  r, g, b = 226, 232, 240
+                  row.extend((r, g, b, 255))
+              rows.append(bytes(row))
+          raw = b"".join(rows)
+          def chunk(tag, data):
+              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+          png = b"\x89PNG\r\n\x1a\n"
+          png += chunk(b"IHDR", struct.pack("!IIBBBBB", W, H, 8, 6, 0, 0, 0))
+          png += chunk(b"IDAT", zlib.compress(raw, 9))
+          png += chunk(b"IEND", b"")
+          with open("app/src/main/res/drawable/app_icon.png", "wb") as out:
+              out.write(png)
+          PYEOF
+          fi
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "BjdFormulaCalc422"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '7.4.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.bjd.calc422'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.bjd.calc422"
+                  minSdk 17
+                  targetSdk 33
+                  versionCode 1
+                  versionName "1.0-422"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              signingConfigs {
+                  debug {
+                      enableV1Signing true
+                      enableV2Signing true
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.debug
+                      minifyEnabled false
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:icon="@drawable/app_icon"
+                  android:label="Формулы БЖД"
+                  android:allowBackup="true"
+                  android:theme="@android:style/Theme.Holo.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          # === MAINACTIVITY.JAVA (ALL 6 FORMULAS FROM SHEET + BONUS 7TH LIGHTING, STEP-BY-STEP SOLUTIONS, API 17 SAFE) ===
+          cat << 'EOF' > app/src/main/java/com/bjd/calc422/MainActivity.java
+          package com.bjd.calc422;
+
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.text.Editable;
+          import android.text.InputType;
+          import android.text.TextWatcher;
+          import android.text.method.DigitsKeyListener;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.EditText;
+          import android.widget.HorizontalScrollView;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.util.ArrayList;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity {
+
+              private static final int COL_BG = 0xFF0E131A;
+              private static final int COL_CARD = 0xFF161D26;
+              private static final int COL_BORDER = 0xFF2D3848;
+              private static final int COL_INPUT = 0xFF0B1016;
+              private static final int COL_GREEN = 0xFF2EA043;
+              private static final int COL_LIME = 0xFF7EE787;
+              private static final int COL_BLUE = 0xFF388BFD;
+              private static final int COL_MUTED = 0xFF8B949E;
+              private static final int COL_WARN = 0xFFFFB86C;
+              private static final int COL_RED = 0xFFFF7B72;
+
+              private static class FieldSpec {
+                  final String key;
+                  final String label;
+                  final String defVal;
+                  final boolean isConst;
+
+                  FieldSpec(String key, String label, String defVal, boolean isConst) {
+                      this.key = key;
+                      this.label = label;
+                      this.defVal = defVal;
+                      this.isConst = isConst;
+                  }
+              }
+
+              private static class FormulaSpec {
+                  final int id;
+                  final String shortTab;
+                  final String title;
+                  final String formulaText;
+                  final FieldSpec[] fields;
+
+                  FormulaSpec(int id, String shortTab, String title, String formulaText, FieldSpec[] fields) {
+                      this.id = id;
+                      this.shortTab = shortTab;
+                      this.title = title;
+                      this.formulaText = formulaText;
+                      this.fields = fields;
+                  }
+              }
+
+              private final FormulaSpec[] FORMULAS = new FormulaSpec[] {
+                  new FormulaSpec(
+                      0,
+                      "1. Cм (Труба)",
+                      "1. Концентрация выбросов из трубы (Cм)",
+                      "Cм = (A * M * F * m * n * η) / (H² * ∛(V1 * ΔT))   [мг/м³]",
+                      new FieldSpec[] {
+                          new FieldSpec("M",  "M — масса выброса (г/с)", "", false),
+                          new FieldSpec("V1", "V1 — объём газа (м³/с)", "", false),
+                          new FieldSpec("H",  "H — высота трубы (м)", "", false),
+                          new FieldSpec("dT", "ΔT — разность температур (°C)", "150", true),
+                          new FieldSpec("A",  "A — коэф. стратификации", "200", true),
+                          new FieldSpec("F",  "F — коэф. оседания", "1", true),
+                          new FieldSpec("m",  "m — коэф. скорости выхода", "1.5", true),
+                          new FieldSpec("n",  "n — коэф. условий выхода", "2.5", true),
+                          new FieldSpec("eta","η — рельеф местности", "1", true)
+                      }
+                  ),
+                  new FormulaSpec(
+                      1,
+                      "2. Воздух (L, K)",
+                      "2. Воздухообмен (L) и кратность (K)",
+                      "L = (Q * 0,86) / (ρ * Cp * (tух - tн))   [м³/ч]\nK = L / V   [ч⁻¹]",
+                      new FieldSpec[] {
+                          new FieldSpec("Q",  "Q — тепловыделения (Вт)", "", false),
+                          new FieldSpec("V",  "V — объём помещения (м³)", "", false),
+                          new FieldSpec("dT", "Δt = tух - tн (°C)", "8", true),
+                          new FieldSpec("rho","ρ — плотность воздуха (кг/м³)", "1.206", true),
+                          new FieldSpec("cp", "Cp — теплоёмкость (ккал/(кг·°C))", "0.24", true)
+                      }
+                  ),
+                  new FormulaSpec(
+                      2,
+                      "3. Пыль (Мех.обр)",
+                      "3. Выброс пыли при мех. обработке (M)",
+                      "M = 3600 * q * t * N * 10⁻⁶   [т/год]",
+                      new FieldSpec[] {
+                          new FieldSpec("q", "q — удельное выделение пыли (г/с)", "", false),
+                          new FieldSpec("t", "t — часов в смену (ч)", "8", true),
+                          new FieldSpec("N", "N — рабочих дней в году (дн.)", "248", true)
+                      }
+                  ),
+                  new FormulaSpec(
+                      3,
+                      "4. Отходы (Mп)",
+                      "4. Произв. отходы от кол-ва людей (ПО)",
+                      "Mп = n1 * N * γ   [т/год]",
+                      new FieldSpec[] {
+                          new FieldSpec("N",  "N — количество людей (чел.)", "", false),
+                          new FieldSpec("n1", "n1 — норма накопления (м³/чел)", "0.25", true),
+                          new FieldSpec("g",  "γ — плотность отходов (т/м³)", "0.3", true)
+                      }
+                  ),
+                  new FormulaSpec(
+                      4,
+                      "5. Смёт (Mу)",
+                      "5. Уличный смёт с территории (Mу)",
+                      "Mу = S * n * 10⁻³   [т/год]",
+                      new FieldSpec[] {
+                          new FieldSpec("S", "S — площадь территории (м²)", "", false),
+                          new FieldSpec("n", "n — норма смёта (кг/м²)", "10", true)
+                      }
+                  ),
+                  new FormulaSpec(
+                      5,
+                      "6. Спецодежда",
+                      "6. Отходы спецодежды (N1, Mс)",
+                      "N1 = N * η   (η = 0,85 — обеспеченность)\nMс = d * (N1 * q / t) * 10⁻³   [т/год]",
+                      new FieldSpec[] {
+                          new FieldSpec("N",   "N — всего работников (чел.)", "", false),
+                          new FieldSpec("eta", "η — обеспечен. спецодеждой", "0.85", true),
+                          new FieldSpec("d",   "d — доля списания", "0.5", true),
+                          new FieldSpec("q",   "q — масса комплекта (кг)", "1", true),
+                          new FieldSpec("t",   "t — срок носки (лет)", "1", true)
+                      }
+                  ),
+                  new FormulaSpec(
+                      6,
+                      "7. Свет (E)",
+                      "7. Освещённость помещения (доп. из билетов)",
+                      "E = (n * F) / S   [лк]",
+                      new FieldSpec[] {
+                          new FieldSpec("S",  "S — площадь помещения (м²)", "", false),
+                          new FieldSpec("n",  "n — количество ламп (шт.)", "", false),
+                          new FieldSpec("F",  "F — световой поток лампы (лм)", "700", false),
+                          new FieldSpec("En", "Eн — норма (1а:500, 2а:400, 5а:300)", "300", true)
+                      }
+                  )
+              };
+
+              private int currentFormulaIdx = 0;
+              private LinearLayout tabsRow;
+              private TextView titleTv;
+              private TextView formulaTv;
+              private LinearLayout inputsContainer;
+              private TextView answerMainTv;
+              private TextView answerStepsTv;
+
+              private final ArrayList<EditText> currentInputs = new ArrayList<EditText>();
+              private final ArrayList<String> currentKeys = new ArrayList<String>();
+              private boolean suppressWatch = false;
+              private String lastFullSolution = "";
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(COL_BG);
+
+                  // Top App Header
+                  LinearLayout header = new LinearLayout(this);
+                  header.setOrientation(LinearLayout.HORIZONTAL);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.setBackgroundColor(0xFF141B24);
+                  header.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+                  TextView appTitle = new TextView(this);
+                  appTitle.setText("Калькулятор формул БЖД");
+                  appTitle.setTextColor(COL_LIME);
+                  appTitle.setTextSize(16);
+                  appTitle.setTypeface(null, Typeface.BOLD);
+                  header.addView(appTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  TextView resetBtn = makePillButton("Сброс", 0xFF212936, Color.WHITE);
+                  resetBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          buildFormulaForm(currentFormulaIdx);
+                      }
+                  });
+                  header.addView(resetBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+                  root.addView(header);
+
+                  // Horizontal Scrollable Formula Tabs
+                  HorizontalScrollView hScroll = new HorizontalScrollView(this);
+                  hScroll.setHorizontalScrollBarEnabled(false);
+                  hScroll.setBackgroundColor(0xFF111720);
+                  hScroll.setPadding(dp(8), dp(6), dp(8), dp(6));
+
+                  tabsRow = new LinearLayout(this);
+                  tabsRow.setOrientation(LinearLayout.HORIZONTAL);
+                  hScroll.addView(tabsRow);
+                  root.addView(hScroll, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // Scrollable Main Body
+                  ScrollView scroll = new ScrollView(this);
+                  LinearLayout body = new LinearLayout(this);
+                  body.setOrientation(LinearLayout.VERTICAL);
+                  body.setPadding(dp(10), dp(8), dp(10), dp(24));
+
+                  // Formula Info Card
+                  LinearLayout fCard = new LinearLayout(this);
+                  fCard.setOrientation(LinearLayout.VERTICAL);
+                  fCard.setBackgroundDrawable(makeBox(COL_CARD, COL_BORDER, 8));
+                  fCard.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+                  titleTv = new TextView(this);
+                  titleTv.setTextColor(Color.WHITE);
+                  titleTv.setTextSize(15);
+                  titleTv.setTypeface(null, Typeface.BOLD);
+                  fCard.addView(titleTv);
+
+                  formulaTv = new TextView(this);
+                  formulaTv.setTextColor(COL_LIME);
+                  formulaTv.setTextSize(13);
+                  formulaTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  formulaTv.setPadding(0, dp(4), 0, 0);
+                  fCard.addView(formulaTv);
+
+                  LinearLayout.LayoutParams fcLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  fcLp.bottomMargin = dp(8);
+                  body.addView(fCard, fcLp);
+
+                  // Answer Card (Placed near top so result is always visible right away!)
+                  LinearLayout resCard = new LinearLayout(this);
+                  resCard.setOrientation(LinearLayout.VERTICAL);
+                  resCard.setBackgroundDrawable(makeBox(0xFF13221A, COL_GREEN, 8));
+                  resCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+                  LinearLayout ansHeader = new LinearLayout(this);
+                  ansHeader.setOrientation(LinearLayout.HORIZONTAL);
+                  ansHeader.setGravity(Gravity.CENTER_VERTICAL);
+
+                  answerMainTv = new TextView(this);
+                  answerMainTv.setText("Введи данные ниже");
+                  answerMainTv.setTextColor(COL_LIME);
+                  answerMainTv.setTextSize(18);
+                  answerMainTv.setTypeface(null, Typeface.BOLD);
+                  ansHeader.addView(answerMainTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  TextView copyBtn = makePillButton("Копир.", 0xFF1F4D7A, Color.WHITE);
+                  copyBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { copySolution(); }
+                  });
+                  ansHeader.addView(copyBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
+                  resCard.addView(ansHeader);
+
+                  answerStepsTv = new TextView(this);
+                  answerStepsTv.setTextColor(0xFFD2DCE6);
+                  answerStepsTv.setTextSize(13);
+                  answerStepsTv.setTypeface(Typeface.MONOSPACE);
+                  answerStepsTv.setPadding(0, dp(6), 0, 0);
+                  resCard.addView(answerStepsTv);
+
+                  LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  rcLp.bottomMargin = dp(10);
+                  body.addView(resCard, rcLp);
+
+                  // Inputs Container
+                  inputsContainer = new LinearLayout(this);
+                  inputsContainer.setOrientation(LinearLayout.VERTICAL);
+                  body.addView(inputsContainer, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // Big Action Buttons Row
+                  LinearLayout actRow = new LinearLayout(this);
+                  actRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  arLp.topMargin = dp(8);
+
+                  TextView calcBtn = makeActionBtn("РАССЧИТАТЬ", COL_GREEN, Color.WHITE);
+                  calcBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { calculateCurrent(true); }
+                  });
+                  LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, dp(42), 1.6f);
+                  b1.rightMargin = dp(8);
+                  actRow.addView(calcBtn, b1);
+
+                  TextView clearBtn = makeActionBtn("Очистить ввод", 0xFF2B3442, Color.WHITE);
+                  clearBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { clearOnlyVariables(); }
+                  });
+                  actRow.addView(clearBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
+
+                  body.addView(actRow, arLp);
+
+                  scroll.addView(body);
+                  root.addView(scroll, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  setContentView(root);
+                  renderTabs();
+                  buildFormulaForm(0);
+              }
+
+              private void renderTabs() {
+                  tabsRow.removeAllViews();
+                  for (int i = 0; i < FORMULAS.length; i++) {
+                      final int idx = i;
+                      boolean active = (i == currentFormulaIdx);
+                      TextView tab = new TextView(this);
+                      tab.setText(FORMULAS[i].shortTab);
+                      tab.setTextSize(12);
+                      tab.setSingleLine(true);
+                      tab.setTypeface(null, Typeface.BOLD);
+                      tab.setGravity(Gravity.CENTER);
+                      tab.setTextColor(active ? Color.WHITE : 0xFFB0BAC6);
+                      tab.setBackgroundDrawable(makeBox(active ? COL_BLUE : 0xFF1C2430, active ? 0xFF79C0FF : COL_BORDER, 7));
+                      tab.setPadding(dp(10), dp(6), dp(10), dp(6));
+                      tab.setOnClickListener(new View.OnClickListener() {
+                          @Override public void onClick(View v) {
+                              currentFormulaIdx = idx;
+                              renderTabs();
+                              buildFormulaForm(idx);
+                          }
+                      });
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                      lp.rightMargin = dp(6);
+                      tabsRow.addView(tab, lp);
+                  }
+              }
+
+              private void buildFormulaForm(int idx) {
+                  FormulaSpec spec = FORMULAS[idx];
+                  titleTv.setText(spec.title);
+                  formulaTv.setText(spec.formulaText);
+
+                  suppressWatch = true;
+                  inputsContainer.removeAllViews();
+                  currentInputs.clear();
+                  currentKeys.clear();
+
+                  boolean addedConstDivider = false;
+                  EditText firstEmpty = null;
+
+                  for (int i = 0; i < spec.fields.length; i++) {
+                      FieldSpec fs = spec.fields[i];
+
+                      if (fs.isConst && !addedConstDivider) {
+                          addedConstDivider = true;
+                          TextView div = new TextView(this);
+                          div.setText("Константы (можно менять при необходимости):");
+                          div.setTextColor(COL_MUTED);
+                          div.setTextSize(11);
+                          div.setPadding(dp(2), dp(8), 0, dp(4));
+                          inputsContainer.addView(div);
+                      }
+
+                      LinearLayout row = new LinearLayout(this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      row.setBackgroundDrawable(makeBox(COL_CARD, fs.isConst ? 0xFF242E3D : COL_BORDER, 7));
+                      row.setPadding(dp(10), dp(5), dp(8), dp(5));
+
+                      TextView lbl = new TextView(this);
+                      lbl.setText(fs.label);
+                      lbl.setTextColor(fs.isConst ? 0xFFB0BAC6 : Color.WHITE);
+                      lbl.setTextSize(13);
+                      lbl.setTypeface(null, fs.isConst ? Typeface.NORMAL : Typeface.BOLD);
+                      row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f));
+
+                      EditText et = new EditText(this);
+                      et.setText(fs.defVal);
+                      et.setHint("0");
+                      et.setHintTextColor(0xFF556070);
+                      et.setTextColor(fs.isConst ? COL_WARN : Color.WHITE);
+                      et.setTextSize(15);
+                      et.setTypeface(null, Typeface.BOLD);
+                      et.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+                      et.setSingleLine(true);
+                      // Numeric keypad + allows BOTH '.' and ',' decimal separators on Android 4.2.2!
+                      et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+                      et.setKeyListener(DigitsKeyListener.getInstance("0123456789.,-"));
+                      et.setBackgroundDrawable(makeBox(COL_INPUT, 0xFF3A475A, 6));
+                      et.setPadding(dp(8), dp(6), dp(8), dp(6));
+
+                      et.addTextChangedListener(new TextWatcher() {
+                          @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                          @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                          @Override public void afterTextChanged(Editable s) {
+                              if (!suppressWatch) calculateCurrent(false);
+                          }
+                      });
+
+                      row.addView(et, new LinearLayout.LayoutParams(0, dp(38), 0.85f));
+
+                      LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                      rLp.bottomMargin = dp(5);
+                      inputsContainer.addView(row, rLp);
+
+                      currentInputs.add(et);
+                      currentKeys.add(fs.key);
+
+                      if (firstEmpty == null && !fs.isConst) {
+                          firstEmpty = et;
+                      }
+                  }
+
+                  suppressWatch = false;
+                  calculateCurrent(false);
+                  if (firstEmpty != null) firstEmpty.requestFocus();
+              }
+
+              private void clearOnlyVariables() {
+                  FormulaSpec spec = FORMULAS[currentFormulaIdx];
+                  suppressWatch = true;
+                  for (int i = 0; i < spec.fields.length && i < currentInputs.size(); i++) {
+                      if (!spec.fields[i].isConst) {
+                          currentInputs.get(i).setText("");
+                      }
+                  }
+                  suppressWatch = false;
+                  calculateCurrent(false);
+                  if (!currentInputs.isEmpty()) currentInputs.get(0).requestFocus();
+              }
+
+              private Double readVal(String key) {
+                  for (int i = 0; i < currentKeys.size(); i++) {
+                      if (key.equals(currentKeys.get(i))) {
+                          String s = currentInputs.get(i).getText().toString().trim().replace(',', '.');
+                          if (s.length() == 0 || s.equals("-") || s.equals(".")) return null;
+                          try {
+                              return Double.parseDouble(s);
+                          } catch (Exception e) {
+                              return null;
+                          }
+                      }
+                  }
+                  return null;
+              }
+
+              private void calculateCurrent(boolean showErrors) {
+                  try {
+                      if (currentFormulaIdx == 0) calcConcentration(showErrors);
+                      else if (currentFormulaIdx == 1) calcVentilation(showErrors);
+                      else if (currentFormulaIdx == 2) calcDust(showErrors);
+                      else if (currentFormulaIdx == 3) calcProdWaste(showErrors);
+                      else if (currentFormulaIdx == 4) calcStreetSweep(showErrors);
+                      else if (currentFormulaIdx == 5) calcWorkwear(showErrors);
+                      else calcLighting(showErrors);
+                  } catch (Exception e) {
+                      setErrorResult("Ошибка расчёта: " + e.getMessage());
+                  }
+              }
+
+              // 1) Cm = (A * M * F * m * n * eta) / (H^2 * cbrt(V1 * dT))
+              private void calcConcentration(boolean showErr) {
+                  Double M = readVal("M"), V1 = readVal("V1"), H = readVal("H");
+                  Double dT = readVal("dT"), A = readVal("A"), F = readVal("F");
+                  Double m = readVal("m"), n = readVal("n"), eta = readVal("eta");
+                  if (M == null || V1 == null || H == null || dT == null || A == null || F == null || m == null || n == null || eta == null) {
+                      setIdleResult(showErr ? "Заполни M, V1 и H" : "Введи M, V1 и H");
+                      return;
+                  }
+                  if (H == 0.0 || V1 * dT <= 0.0) {
+                      setErrorResult("H должно быть > 0 и V1·ΔT > 0");
+                      return;
+                  }
+                  double num = A * M * F * m * n * eta;
+                  double h2 = H * H;
+                  double cbrtVal = Math.cbrt(V1 * dT);
+                  double den = h2 * cbrtVal;
+                  double cm = num / den;
+
+                  String main = "Cм = " + fmt2(cm) + " мг/м³";
+                  String steps = "Числитель: " + fmtClean(A) + "*" + fmtClean(M) + "*" + fmtClean(F) + "*" + fmtClean(m) + "*" + fmtClean(n) + "*" + fmtClean(eta) + " = " + fmt2(num)
+                          + "\nH² = " + fmt2(h2)
+                          + "\n∛(V1*ΔT) = ∛(" + fmtClean(V1) + "*" + fmtClean(dT) + ") = " + fmt2(cbrtVal)
+                          + "\nР: " + fmt2(num) + " / (" + fmt2(h2) + " * " + fmt2(cbrtVal) + ") = " + fmt4(cm)
+                          + "\nОтвет: Cм = " + fmt2(cm) + " мг/м³";
+                  setSuccessResult(main, steps);
+              }
+
+              // 2) L = (Q * 0.86) / (rho * cp * dT); K = L / V
+              private void calcVentilation(boolean showErr) {
+                  Double Q = readVal("Q"), V = readVal("V"), dT = readVal("dT"), rho = readVal("rho"), cp = readVal("cp");
+                  if (Q == null || V == null || dT == null || rho == null || cp == null) {
+                      setIdleResult(showErr ? "Заполни Q и V" : "Введи Q (Вт) и V (м³)");
+                      return;
+                  }
+                  double den = rho * cp * dT;
+                  if (den == 0.0 || V == 0.0) {
+                      setErrorResult("Знаменатель и V не могут быть 0");
+                      return;
+                  }
+                  double num = Q * 0.86;
+                  double L = num / den;
+                  double K = L / V;
+
+                  String main = "K = " + fmt2(K) + " ч⁻¹   (L = " + fmt2(L) + " м³/ч)";
+                  String steps = "Числитель: 0,86 * " + fmtClean(Q) + " = " + fmt2(num)
+                          + "\nЗнаменатель: " + fmtClean(rho) + " * " + fmtClean(cp) + " * " + fmtClean(dT) + " = " + fmt4(den)
+                          + "\nL = " + fmt2(num) + " / " + fmt4(den) + " = " + fmt2(L) + " м³/ч"
+                          + "\nK = " + fmt2(L) + " / " + fmtClean(V) + " = " + fmt4(K)
+                          + "\nОтвет: K = " + fmt2(K) + " ч⁻¹";
+                  setSuccessResult(main, steps);
+              }
+
+              // 3) M = 3600 * q * t * N * 10^-6
+              private void calcDust(boolean showErr) {
+                  Double q = readVal("q"), t = readVal("t"), N = readVal("N");
+                  if (q == null || t == null || N == null) {
+                      setIdleResult(showErr ? "Заполни q" : "Введи q (г/с)");
+                      return;
+                  }
+                  double M = 3600.0 * q * t * N * 1e-6;
+                  String main = "M = " + fmt2(M) + " т/год";
+                  String steps = "Р: 3600 * " + fmtClean(q) + " * " + fmtClean(t) + " * " + fmtClean(N) + " * 10⁻⁶"
+                          + "\nТочно: " + fmt4(M) + " т/год"
+                          + "\nОтвет: M = " + fmt2(M) + " т/год";
+                  setSuccessResult(main, steps);
+              }
+
+              // 4) Mn = n1 * N * gamma
+              private void calcProdWaste(boolean showErr) {
+                  Double N = readVal("N"), n1 = readVal("n1"), g = readVal("g");
+                  if (N == null || n1 == null || g == null) {
+                      setIdleResult(showErr ? "Заполни N" : "Введи N (чел.)");
+                      return;
+                  }
+                  double M = n1 * N * g;
+                  String main = "Mп = " + fmt2(M) + " т/год";
+                  String steps = "Р: " + fmtClean(n1) + " * " + fmtClean(N) + " * " + fmtClean(g) + " = " + fmt4(M)
+                          + "\nОтвет: Mп = " + fmt2(M) + " т/год";
+                  setSuccessResult(main, steps);
+              }
+
+              // 5) My = S * n * 10^-3
+              private void calcStreetSweep(boolean showErr) {
+                  Double S = readVal("S"), n = readVal("n");
+                  if (S == null || n == null) {
+                      setIdleResult(showErr ? "Заполни S" : "Введи S (м²)");
+                      return;
+                  }
+                  double M = S * n * 1e-3;
+                  String main = "Mу = " + fmt2(M) + " т/год";
+                  String steps = "Р: " + fmtClean(S) + " * " + fmtClean(n) + " * 10⁻³ = " + fmt4(M)
+                          + "\nОтвет: Mу = " + fmt2(M) + " т/год";
+                  setSuccessResult(main, steps);
+              }
+
+              // 6) N1 = N * eta; Mc = d * (N1 * q / t) * 10^-3
+              private void calcWorkwear(boolean showErr) {
+                  Double N = readVal("N"), eta = readVal("eta"), d = readVal("d"), q = readVal("q"), t = readVal("t");
+                  if (N == null || eta == null || d == null || q == null || t == null) {
+                      setIdleResult(showErr ? "Заполни N" : "Введи N (чел.)");
+                      return;
+                  }
+                  if (t == 0.0) {
+                      setErrorResult("t не может быть 0");
+                      return;
+                  }
+                  double N1 = N * eta;
+                  double Mc = d * ((N1 * q) / t) * 1e-3;
+                  String main = "Mс = " + fmt2(Mc) + " т/год   (N1 = " + fmtClean(N1) + ")";
+                  String steps = "N1 = " + fmtClean(N) + " * " + fmtClean(eta) + " = " + fmtClean(N1)
+                          + "\nMс = " + fmtClean(d) + " * (" + fmtClean(N1) + " * " + fmtClean(q) + " / " + fmtClean(t) + ") * 10⁻³"
+                          + "\nТочно: " + fmt4(Mc) + " т/год"
+                          + "\nОтвет: Mс = " + fmt2(Mc) + " т/год";
+                  setSuccessResult(main, steps);
+              }
+
+              // 7) Bonus: E = (n * F) / S
+              private void calcLighting(boolean showErr) {
+                  Double S = readVal("S"), n = readVal("n"), F = readVal("F"), En = readVal("En");
+                  if (S == null || n == null || F == null) {
+                      setIdleResult(showErr ? "Заполни S, n и F" : "Введи S (м²) и n (ламп)");
+                      return;
+                  }
+                  if (S == 0.0) {
+                      setErrorResult("S не может быть 0");
+                      return;
+                  }
+                  double E = (n * F) / S;
+                  String verdict = "";
+                  if (En != null) {
+                      verdict = (E >= En)
+                              ? (" (" + fmtClean(E) + " >= " + fmtClean(En) + " -> достаточно)")
+                              : (" (" + fmtClean(E) + " < " + fmtClean(En) + " -> недостаточно)");
+                  }
+                  String main = "E = " + fmt2(E) + " лк";
+                  String steps = "Р: (" + fmtClean(n) + " * " + fmtClean(F) + ") / " + fmtClean(S) + " = " + fmt2(E) + " лк"
+                          + verdict;
+                  setSuccessResult(main, steps);
+              }
+
+              private void setIdleResult(String hint) {
+                  answerMainTv.setText(hint);
+                  answerMainTv.setTextColor(COL_MUTED);
+                  answerStepsTv.setText("");
+                  lastFullSolution = "";
+              }
+
+              private void setErrorResult(String msg) {
+                  answerMainTv.setText(msg);
+                  answerMainTv.setTextColor(COL_RED);
+                  answerStepsTv.setText("");
+                  lastFullSolution = "";
+              }
+
+              private void setSuccessResult(String main, String steps) {
+                  answerMainTv.setText(main);
+                  answerMainTv.setTextColor(COL_LIME);
+                  answerStepsTv.setText(steps);
+                  lastFullSolution = FORMULAS[currentFormulaIdx].title + "\n" + steps;
+              }
+
+              private void copySolution() {
+                  if (lastFullSolution == null || lastFullSolution.length() == 0) {
+                      Toast.makeText(this, "Сначала сделай расчёт", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                  if (cm != null) {
+                      cm.setPrimaryClip(ClipData.newPlainText("formula_solution", lastFullSolution));
+                      Toast.makeText(this, "Решение скопировано", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              private String fmt2(double v) {
+                  return String.format(Locale.US, "%.2f", v).replace('.', ',');
+              }
+
+              private String fmt4(double v) {
+                  return String.format(Locale.US, "%.4f", v).replace('.', ',');
+              }
+
+              private String fmtClean(double v) {
+                  if (Math.abs(v - Math.rint(v)) < 1e-9) {
+                      return String.format(Locale.US, "%.0f", v);
+                  }
+                  String s = String.format(Locale.US, "%.4f", v);
+                  while (s.endsWith("0")) s = s.substring(0, s.length() - 1);
+                  if (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+                  return s.replace('.', ',');
+              }
+
+              private TextView makePillButton(String text, int bg, int fg) {
+                  TextView tv = new TextView(this);
+                  tv.setText(text);
+                  tv.setTextColor(fg);
+                  tv.setTextSize(12);
+                  tv.setTypeface(null, Typeface.BOLD);
+                  tv.setGravity(Gravity.CENTER);
+                  tv.setPadding(dp(10), 0, dp(10), 0);
+                  tv.setBackgroundDrawable(makeBox(bg, COL_BORDER, 6));
+                  return tv;
+              }
+
+              private TextView makeActionBtn(String text, int bg, int fg) {
+                  TextView tv = new TextView(this);
+                  tv.setText(text);
+                  tv.setTextColor(fg);
+                  tv.setTextSize(14);
+                  tv.setTypeface(null, Typeface.BOLD);
+                  tv.setGravity(Gravity.CENTER);
+                  tv.setBackgroundDrawable(makeBox(bg, 0x55FFFFFF, 8));
+                  return tv;
+              }
+
+              private GradientDrawable makeBox(int fill, int stroke, int radDp) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(fill);
+                  g.setCornerRadius(dp(radDp));
+                  g.setStroke(dp(1), stroke);
+                  return g;
+              }
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BJD-Formula-Calc-422-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
